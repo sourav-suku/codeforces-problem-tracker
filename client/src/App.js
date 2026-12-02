@@ -1,143 +1,130 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import './App.css';
+import { filterAndSortProblems, getDifficultyColor } from './problemUtils';
 
 const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
+const EMPTY_STATS = { total: 0, solved: 0, attempted: 0, todo: 0 };
+const EMPTY_FORM = {
+  cf_id: '',
+  title: '',
+  difficulty: 1000,
+  status: 'todo',
+  link: '',
+  tags: ''
+};
 
 function App() {
   const [problems, setProblems] = useState([]);
-  const [stats, setStats] = useState({ total: 0, solved: 0, attempted: 0, todo: 0 });
-  const [formData, setFormData] = useState({
-    cf_id: '',
-    title: '',
-    difficulty: 1000,
-    status: 'todo',
-    link: '',
-    tags: ''
-  });
-  const [loading, setLoading] = useState(false);
+  const [stats, setStats] = useState(EMPTY_STATS);
+  const [formData, setFormData] = useState(EMPTY_FORM);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [cfHandle, setCfHandle] = useState('');
   const [cfUser, setCfUser] = useState(null);
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [tagFilter, setTagFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('created');
 
-  // Fetch problems on mount
-  useEffect(() => {
-    fetchProblems();
-    fetchStats();
-  }, []);
-
-  const fetchProblems = async () => {
+  const refreshData = async () => {
+    setLoading(true);
+    setError('');
     try {
-      setLoading(true);
-      const response = await axios.get(`${API_URL}/problems`);
-      setProblems(response.data);
-    } catch (error) {
-      console.error('Error fetching problems:', error);
-      alert('Failed to fetch problems');
+      const [problemResponse, statsResponse] = await Promise.all([
+        axios.get(`${API_URL}/problems`),
+        axios.get(`${API_URL}/stats`)
+      ]);
+      setProblems(Array.isArray(problemResponse.data) ? problemResponse.data : []);
+      setStats(statsResponse.data || EMPTY_STATS);
+    } catch (requestError) {
+      console.error('Error fetching tracker data:', requestError);
+      setError('Could not load problems. Check the API connection and try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  const fetchStats = async () => {
-    try {
-      const response = await axios.get(`${API_URL}/stats`);
-      setStats(response.data);
-    } catch (error) {
-      console.error('Error fetching stats:', error);
-    }
+  useEffect(() => {
+    refreshData();
+  }, []);
+
+  const availableTags = useMemo(() => {
+    const tags = problems.flatMap(problem => (problem.tags || '').split(','));
+    return [...new Set(tags.map(tag => tag.trim()).filter(Boolean))].sort();
+  }, [problems]);
+
+  const visibleProblems = useMemo(
+    () => filterAndSortProblems(problems, { search, status: statusFilter, tag: tagFilter, sortBy }),
+    [problems, search, statusFilter, tagFilter, sortBy]
+  );
+
+  const handleInputChange = event => {
+    const { name, value } = event.target;
+    setFormData(current => ({
+      ...current,
+      [name]: name === 'difficulty' ? (value === '' ? '' : Number(value)) : value
+    }));
   };
 
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setFormData({
-      ...formData,
-      [name]: name === 'difficulty' ? parseInt(value) : value
-    });
-  };
-
-  const handleAddProblem = async (e) => {
-    e.preventDefault();
+  const handleAddProblem = async event => {
+    event.preventDefault();
     if (!formData.title.trim()) {
-      alert('Please enter problem title');
+      setError('Please enter a problem title.');
       return;
     }
-
     try {
-      await axios.post(`${API_URL}/problems`, formData);
-      setFormData({
-        cf_id: '',
-        title: '',
-        difficulty: 1000,
-        status: 'todo',
-        link: '',
-        tags: ''
+      await axios.post(`${API_URL}/problems`, {
+        ...formData,
+        title: formData.title.trim(),
+        difficulty: Number(formData.difficulty) || 1
       });
-      fetchProblems();
-      fetchStats();
-    } catch (error) {
-      console.error('Error adding problem:', error);
-      alert('Failed to add problem');
+      setFormData(EMPTY_FORM);
+      await refreshData();
+    } catch (requestError) {
+      console.error('Error adding problem:', requestError);
+      setError('Could not add the problem. It may already be tracked.');
     }
   };
 
-  const handleDeleteProblem = async (id) => {
-    if (window.confirm('Are you sure you want to delete this problem?')) {
-      try {
-        await axios.delete(`${API_URL}/problems/${id}`);
-        fetchProblems();
-        fetchStats();
-      } catch (error) {
-        console.error('Error deleting problem:', error);
-        alert('Failed to delete problem');
-      }
-    }
-  };
-
-  const handleUpdateStatus = async (id, newStatus) => {
+  const handleDeleteProblem = async id => {
+    if (!window.confirm('Are you sure you want to delete this problem?')) return;
     try {
-      const problem = problems.find(p => p.id === id);
-      await axios.put(`${API_URL}/problems/${id}`, {
-        ...problem,
-        status: newStatus
-      });
-      fetchProblems();
-      fetchStats();
-    } catch (error) {
-      console.error('Error updating problem:', error);
+      await axios.delete(`${API_URL}/problems/${id}`);
+      await refreshData();
+    } catch (requestError) {
+      console.error('Error deleting problem:', requestError);
+      setError('Could not delete the problem. Please try again.');
     }
   };
 
-  const fetchCFUser = async () => {
+  const handleUpdateStatus = async (problem, status) => {
+    try {
+      await axios.put(`${API_URL}/problems/${problem.id}`, { ...problem, status });
+      await refreshData();
+    } catch (requestError) {
+      console.error('Error updating problem:', requestError);
+      setError('Could not update the problem status. Please try again.');
+    }
+  };
+
+  const fetchCFUser = async event => {
+    event.preventDefault();
     if (!cfHandle.trim()) {
-      alert('Please enter a Codeforces handle');
+      setError('Please enter a Codeforces handle.');
       return;
     }
-
     try {
-      const response = await axios.get(`${API_URL}/cf-user/${cfHandle}`);
+      setError('');
+      const response = await axios.get(`${API_URL}/cf-user/${encodeURIComponent(cfHandle.trim())}`);
       setCfUser(response.data);
-    } catch (error) {
-      console.error('Error fetching CF user:', error);
-      alert('Codeforces user not found');
+    } catch (requestError) {
+      console.error('Error fetching Codeforces user:', requestError);
+      setError('Codeforces user not found or the Codeforces API is unavailable.');
     }
   };
 
-  const getDifficultyColor = (difficulty) => {
-    if (difficulty < 1000) return '#90EE90';
-    if (difficulty < 1500) return '#87CEEB';
-    if (difficulty < 2000) return '#FFD700');
-    if (difficulty < 2500) return '#FF8C00';
-    return '#FF6B6B';
-  };
-
-  const getStatusColor = (status) => {
-    switch (status) {
-      case 'solved': return '#90EE90';
-      case 'attempted': return '#FFD700';
-      case 'todo': return '#D3D3D3';
-      default: return '#999';
-    }
-  };
+  const getStatusColor = status => ({ solved: '#90EE90', attempted: '#FFD700', todo: '#D3D3D3' }[status] || '#999');
 
   return (
     <div className="app">
@@ -145,144 +132,87 @@ function App() {
         <h1>🎯 Codeforces Problem Tracker</h1>
         <p>Track your competitive programming journey</p>
       </header>
-
       <div className="container">
-        {/* Statistics */}
-        <div className="stats-container">
-          <div className="stat-card">
-            <h3>Total</h3>
-            <p className="stat-number">{stats.total}</p>
-          </div>
-          <div className="stat-card solved">
-            <h3>Solved ✓</h3>
-            <p className="stat-number">{stats.solved}</p>
-          </div>
-          <div className="stat-card attempted">
-            <h3>Attempted</h3>
-            <p className="stat-number">{stats.attempted}</p>
-          </div>
-          <div className="stat-card todo">
-            <h3>To-Do</h3>
-            <p className="stat-number">{stats.todo}</p>
-          </div>
+        <div className="stats-container" aria-label="Problem statistics">
+          {[
+            ['Total', stats.total],
+            ['Solved ✓', stats.solved],
+            ['Attempted', stats.attempted],
+            ['To-Do', stats.todo]
+          ].map(([label, count]) => (
+            <div className="stat-card" key={label}>
+              <h3>{label}</h3><p className="stat-number">{count}</p>
+            </div>
+          ))}
         </div>
 
-        {/* Add Problem Form */}
-        <div className="form-container">
+        <section className="form-container">
           <h2>Add New Problem</h2>
           <form onSubmit={handleAddProblem}>
-            <input
-              type="text"
-              name="title"
-              placeholder="Problem Title"
-              value={formData.title}
-              onChange={handleInputChange}
-              required
-            />
-            <input
-              type="number"
-              name="difficulty"
-              placeholder="Difficulty Rating"
-              value={formData.difficulty}
-              onChange={handleInputChange}
-              min="500"
-              max="3500"
-              step="100"
-            />
-            <input
-              type="url"
-              name="link"
-              placeholder="Problem Link (optional)"
-              value={formData.link}
-              onChange={handleInputChange}
-            />
-            <select name="status" value={formData.status} onChange={handleInputChange}>
-              <option value="todo">To-Do</option>
-              <option value="attempted">Attempted</option>
-              <option value="solved">Solved</option>
+            <input name="title" placeholder="Problem Title" value={formData.title} onChange={handleInputChange} required />
+            <input type="number" name="cf_id" placeholder="Codeforces Problem ID (optional)" value={formData.cf_id} onChange={handleInputChange} />
+            <input type="number" name="difficulty" placeholder="Difficulty Rating" value={formData.difficulty} onChange={handleInputChange} min="500" max="3500" step="100" />
+            <input type="url" name="link" placeholder="Problem Link (optional)" value={formData.link} onChange={handleInputChange} />
+            <select name="status" value={formData.status} onChange={handleInputChange} aria-label="New problem status">
+              <option value="todo">To-Do</option><option value="attempted">Attempted</option><option value="solved">Solved</option>
             </select>
-            <input
-              type="text"
-              name="tags"
-              placeholder="Tags (comma-separated, optional)"
-              value={formData.tags}
-              onChange={handleInputChange}
-            />
+            <input name="tags" placeholder="Tags (comma-separated, optional)" value={formData.tags} onChange={handleInputChange} />
             <button type="submit">Add Problem</button>
           </form>
-        </div>
+        </section>
 
-        {/* CF User Stats */}
-        <div className="cf-user-container">
+        <section className="cf-user-container">
           <h2>Codeforces User Stats</h2>
-          <div className="cf-input">
-            <input
-              type="text"
-              placeholder="Enter Codeforces handle"
-              value={cfHandle}
-              onChange={(e) => setCfHandle(e.target.value)}
-            />
-            <button onClick={fetchCFUser}>Fetch Stats</button>
-          </div>
-          {cfUser && (
-            <div className="user-stats">
-              <p><strong>Handle:</strong> {cfUser.handle}</p>
-              <p><strong>Rating:</strong> {cfUser.rating || 'N/A'}</p>
-              <p><strong>Max Rating:</strong> {cfUser.maxRating || 'N/A'}</p>
-              <p><strong>Problems Solved:</strong> {cfUser.solvedCount || 0}</p>
-            </div>
-          )}
-        </div>
+          <form className="cf-input" onSubmit={fetchCFUser}>
+            <input aria-label="Codeforces handle" placeholder="Enter Codeforces handle" value={cfHandle} onChange={event => setCfHandle(event.target.value)} />
+            <button type="submit">Fetch Stats</button>
+          </form>
+          {cfUser && <div className="user-stats" aria-live="polite">
+            <p><strong>Handle:</strong> {cfUser.handle}</p>
+            <p><strong>Rating:</strong> {cfUser.rating || 'Unrated'}</p>
+            <p><strong>Max Rating:</strong> {cfUser.maxRating || 'Unrated'}</p>
+            <p><strong>Problems solved in this tracker:</strong> {stats.solved}</p>
+          </div>}
+        </section>
 
-        {/* Problems List */}
-        <div className="problems-container">
-          <h2>Problems ({problems.length})</h2>
-          {loading ? (
-            <p className="loading">Loading problems...</p>
-          ) : problems.length === 0 ? (
-            <p className="empty">No problems tracked yet. Add one to get started!</p>
+        <section className="problems-container">
+          <h2>Problems ({visibleProblems.length})</h2>
+          {error && <p className="error-message" role="alert">{error}</p>}
+          <div className="problem-filters" aria-label="Filter and sort problems">
+            <input aria-label="Search problems" placeholder="Search title or tags" value={search} onChange={event => setSearch(event.target.value)} />
+            <select aria-label="Filter by status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+              <option value="all">All statuses</option><option value="todo">To-Do</option><option value="attempted">Attempted</option><option value="solved">Solved</option>
+            </select>
+            <select aria-label="Filter by tag" value={tagFilter} onChange={event => setTagFilter(event.target.value)}>
+              <option value="all">All tags</option>{availableTags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+            </select>
+            <select aria-label="Sort problems" value={sortBy} onChange={event => setSortBy(event.target.value)}>
+              <option value="created">Newest first</option><option value="title">Title A–Z</option><option value="difficulty-asc">Difficulty: low to high</option><option value="difficulty-desc">Difficulty: high to low</option>
+            </select>
+          </div>
+          {loading ? <p className="loading" role="status">Loading problems...</p> : visibleProblems.length === 0 ? (
+            <p className="empty">{problems.length ? 'No problems match these filters.' : 'No problems tracked yet. Add one to get started!'}</p>
           ) : (
             <div className="problems-list">
-              {problems.map((problem) => (
-                <div key={problem.id} className="problem-card">
+              {visibleProblems.map(problem => (
+                <article key={problem.id} className="problem-card">
                   <div className="problem-header">
                     <h3>{problem.title}</h3>
-                    <span
-                      className="difficulty-badge"
-                      style={{ backgroundColor: getDifficultyColor(problem.difficulty) }}
-                    >
-                      {problem.difficulty}
-                    </span>
+                    <span className="difficulty-badge" style={{ backgroundColor: getDifficultyColor(problem.difficulty) }}>{problem.difficulty}</span>
                   </div>
                   {problem.tags && <p className="tags">📌 {problem.tags}</p>}
-                  {problem.link && (
-                    <a href={problem.link} target="_blank" rel="noopener noreferrer" className="cf-link">
-                      View on Codeforces →
-                    </a>
-                  )}
+                  {problem.link && <a href={problem.link} target="_blank" rel="noopener noreferrer" className="cf-link">View on Codeforces →</a>}
                   <div className="problem-actions">
-                    <select
-                      value={problem.status}
-                      onChange={(e) => handleUpdateStatus(problem.id, e.target.value)}
-                      className="status-select"
-                      style={{ borderColor: getStatusColor(problem.status) }}
-                    >
-                      <option value="todo">To-Do</option>
-                      <option value="attempted">Attempted</option>
-                      <option value="solved">Solved ✓</option>
+                    <select aria-label={`Status for ${problem.title}`} value={problem.status} onChange={event => handleUpdateStatus(problem, event.target.value)} className="status-select" style={{ borderColor: getStatusColor(problem.status) }}>
+                      <option value="todo">To-Do</option><option value="attempted">Attempted</option><option value="solved">Solved ✓</option>
                     </select>
-                    <button
-                      className="delete-btn"
-                      onClick={() => handleDeleteProblem(problem.id)}
-                    >
-                      Delete
-                    </button>
+                    <button className="delete-btn" onClick={() => handleDeleteProblem(problem.id)}>Delete</button>
                   </div>
-                </div>
+                </article>
               ))}
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );
